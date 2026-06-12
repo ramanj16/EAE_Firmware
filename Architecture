@@ -1,0 +1,232 @@
+project_root/
+    Readme
+    Architecture
+    CMakeLists.txt
+    controller_tests.sh                 (bash test runner)
+    cooling_controller                  (App/Binarry)
+    Gtests_cooling_controller           (Unit test app) 
+
+    src/
+        main.c
+
+        app/
+            app.c
+            app.h
+            state_machine.c              // this where thermal plant equation is used to complete the closed loop system
+            state_machine.h
+
+        sensors/
+            temp_sensor.c
+            temp_sensor.h
+            power_input.c
+            power_input.h
+
+        actuators/
+            pump.c
+            pump.h
+            fan.c
+            fan.h
+
+        control/
+            pi_controller.c                // calculating demand based on the temperature
+            pi_controller.h
+            cooling_control.c              // demand mapping to fan and pump speed 
+            cooling_control.h
+
+        scheduler/
+            scheduler.c
+            scheduler.h
+            timer.c
+            timer.h
+
+        logging/
+            logger.c
+            logger.h             (currently dummy / stub logger)
+
+        system/
+            watchdog.c
+            watchdog.h
+            config.h
+            can_bus.c
+            can_bus.h
+
+    tests/
+        test_pi_controller.cpp
+        test_cooling_controller.cpp
+
+architecture_flow
+    execution_model
+        one test per process
+            main.c reads command-line arguments
+                init_temp
+                target_temp
+                kp
+                ki
+                kd                (accepted for compatibility, currently unused)
+            app runs one closed-loop thermal test
+            app prints status and exits with PASS or FAIL
+            bash script launches multiple separate tests
+
+    build_and_test_targets
+        application target
+            cooling_controller
+                main static application executable
+                runs closed-loop temperature-control simulation
+                used by controller_tests.sh
+
+        unit test target
+            cooling_controller_tests
+                GoogleTest-based C++ test executable
+                validates selected C modules directly
+                intended for fast unit testing of standalone logic
+
+    unit_test_layer
+        framework
+            GoogleTest fetched by CMake FetchContent
+            CMake enables both C and CXX languages
+            tests are registered with CTest using gtest_discover_tests
+
+        unit test scope
+            pi_controller module
+                test file: tests/test_pi_controller.cpp
+                verifies initialization, clamping, update behavior, and reset behavior
+
+            cooling_control module
+                test file: tests/test_cooling_controller.cpp
+                verifies demand clamping, pump/fan mapping, and min/max output helpers
+
+        execution
+            tests can be run with ctest --test-dir build/release --output-on-failure
+            tests can also be run directly via ./build/release/cooling_controller_tests
+
+    can_bus_layer
+        Linux SocketCAN raw socket on vcan0
+            can_bus.c initializes PF_CAN / SOCK_RAW / CAN_RAW socket
+            interface resolved by if_nametoindex("vcan0")
+            CAN_RAW_RECV_OWN_MSGS enabled for loopback simulation
+            socket runs in non-blocking mode
+
+        CAN frame IDs used by project
+            0x100 -> temperature sensor value
+            0x200 -> pump command
+            0x201 -> fan command
+
+        CAN data handling strategy
+            can_bus.c provides send helpers for temperature, pump, and fan frames
+            CanBus_Poll() drains all available CAN frames from the socket
+            latest values are cached by CAN ID
+            receive helpers return cached values instead of depending on raw frame order
+
+    state_machine
+        IDLE
+            every 250 ms
+                validate power input over consecutive checks
+            transition
+                IDLE -> INIT when startup validation passes
+
+        INIT
+            initialize fan and pump modules
+            initialize watchdog
+            clear scheduler flags
+            initialize cooling-control defaults
+            initialize PI controller using test gains
+            initialize plant model from test initial temperature
+            set minimum outputs
+            apply outputs through CAN simulation path
+            update sensor from internal thermal model
+            transition
+                INIT -> RUN on success
+                INIT -> ERROR_STATE on failure
+
+        RUN
+            every 50 ms (control task)
+                update sensor from internal thermal model
+                send temperature on CAN bus
+                poll/cache CAN frames
+                use cached temperature as controller input
+                check shutdown threshold
+                run PI controller
+                compute cooling_demand
+                map demand to pump and fan outputs
+                send actuator commands on CAN bus
+                poll/cache CAN frames
+                use cached pump/fan commands
+                apply outputs locally to dummy actuators
+                update closed-loop thermal plant model
+                check settle criteria
+
+            every 100 ms (logging task)
+                call logger stub / placeholder (not doing anything)
+
+            every 250 ms (service task)
+                kick watchdog (just for actual firmware project design)
+
+            transition
+                RUN -> ERROR_STATE when temperature >= MAX_ALLOWED_TEMP
+                RUN -> PASS when settle band and hold time are satisfied
+                RUN -> FAIL on timeout
+
+        ERROR_STATE
+            force max pump and max fan
+            mark test failed
+            single-test mode exits after failure is detected in main.c
+
+        RESET
+            retained in architecture for completeness
+            currently not central to single-test-per-process flow
+
+    closed_loop_control_model
+        one PI controller
+            input
+                CAN-transferred temperature reading
+                target temperature
+            output
+                overall cooling demand (0..100)
+
+        demand model usage
+            cooling_demand -> pump command
+            cooling_demand -> fan command
+            cooling_demand -> normalized plant cooling term
+
+        option A mapping
+            pump starts first
+            fan enables only after demand threshold                  (if demand is greater than 30)
+            current design may leave fan unused in lower-load tests  (if demand stays less than 30)
+            error state forces both outputs to maximum
+
+    thermal_plant_model
+        discrete single-state thermal model
+            T_next = T + (Ts / Cth) * (Ploss - (Kpass + Kcool * u_norm) * (T - Tamb))
+
+        plant parameters from config.h
+            ambient temperature
+            thermal capacitance
+            passive cooling gain
+            active cooling gain
+            power loss
+
+    scheduler
+        one base timer tick
+            base tick = 50 ms
+
+        derived task flags
+            50 ms  -> control task
+            100 ms -> logging task
+            250 ms -> service task
+
+    test_completion_logic
+        settle band
+            temperature must enter target +/- settle band   (value is set to be 0.5)
+        settle hold time
+            temperature must remain in band for configured duration  (atleast 2 secs)
+        timeout
+            test fails if timeout is reached before settling         (120 secs)
+
+    current_project_scope
+        closed-loop PI thermal simulation
+        CAN-based simulated transfer for temperature and actuator commands
+        pump/fan demand mapping
+        Bash-driven separate integration test runs
+        GoogleTest-based unit tests for selected standalone modules
+        logger kept as dummy placeholder
+        power input kept local (not transferred over CAN)

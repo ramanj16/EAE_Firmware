@@ -1,0 +1,55 @@
+NOTE: This solution is based on two-three of my existing projects. The state machine designed
+is picked for one of the project, where I was monitioring the temperature and shutting down the 
+unit if temperature exceeds certain threshold value.
+The discrete PID controller is picked from my past school projects. 
+
+I looked up for thermal equation online (it is probably not the exact equation for this cooling
+system), where this PID control output can be fed to make a closed loop system, so that the 
+entire system can be cooled down to verify the overall concept. 
+
+Gtest is used for pi_controller./c and cooling_control.c files only to demonstrate the unit testing.
+CANBUS is used to simulate data transfer as the traffic can be visualized by following the 
+instructions below under Main Controller run section
+
+# CAN Bus Cooling Controller
+
+==> Simple cooling-controller simulation using <==
+- state machine
+- PI controller
+- pump/fan demand mapping
+- thermal plant equation
+- SocketCAN on `vcan0`
+- GoogleTest unit tests
+
+## How to Buid the Project
+
+### Clean old build
+rm -rf build
+cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/release
+
+## Quick Start
+
+### Main controller run
+
+#### Step 1 - enable and start `vcan0`
+==> Open Terminal 1 (Enable and start vcan0) <==
+sudo modprobe vcan
+sudo ip link add dev vcan0 type vcan
+sudo ip link set vcan0 up
+
+==> Open Terminal 2 (View CAN traffic on virtual CAN) <==
+candump vcan0 (may need to install "sudo apt install can-utils")
+
+==> Open Terminal 3 (Running Bash Script which contains 4 tests for cooling controller)
+./controller_tests.sh
+
+==> Open new or same Terminal (Running cooling_controller test with variable init_temp, target_temp, Kp, Ki, Kd)
+==> Format <==  cooling_controller <init_temp> <target_temp> <kp> <ki> <kd>
+./cooling_controller 36 25 20.0 5.0 0.0
+
+==> Running Gtest binary (It only tests function inside pi_controller and cooling_control files)
+./Gtests_cooling_controller
+
+==> Using Ctest to run the tests (may have to build the project as build is part of gitignore)
+ctest --test-dir build/release --output-on-failure 

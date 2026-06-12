@@ -1,0 +1,1 @@
+GoogleTest static link produces a glibc getaddrinfo warning on Linux, but the binary still builds and is accepted for this project.
